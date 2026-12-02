@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pastel Powder Hills - Three.js</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            overflow: hidden;
+            background-color: #f6eae6;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+        /* Экранный Grain-эффект (пленочное зерно поверх 3D) */
+        #grain-overlay {
+            position: fixed;
+            top: -50%;
+            left: -50%;
+            width: 200%;
+            height: 200%;
+            pointer-events: none;
+            z-index: 10;
+            opacity: 0.32;
+            mix-blend-mode: overlay;
+            background-repeat: repeat;
+            animation: grainShift 0.8s steps(2) infinite;
+        }
+        @keyframes grainShift {
+            0% { transform: translate(0, 0); }
+            50% { transform: translate(-2%, -2%); }
+            100% { transform: translate(1%, 2%); }
+        }
+        /* Небольшая панель управления */
+        .ui-panel {
+            position: fixed;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 20;
+            background: rgba(255, 250, 248, 0.75);
+            backdrop-filter: blur(10px);
+            padding: 10px 22px;
+            border-radius: 999px;
+            box-shadow: 0 8px 32px rgba(180, 140, 135, 0.18);
+            border: 1px solid rgba(255, 255, 255, 0.8);
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            color: #8c6d68;
+            font-size: 13px;
+            font-weight: 500;
+            user-select: none;
+        }
+        .ui-panel label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+        }
+        input[type="range"] {
+            accent-color: #d9a79e;
+            width: 90px;
+            cursor: pointer;
+        }
+        .hint {
+            opacity: 0.75;
+            border-left: 1px solid rgba(140, 109, 104, 0.25);
+            padding-left: 16px;
+        }
+    </style>
+
+    <!-- Подключение Three.js через Import Map -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    <div id="grain-overlay"></div>
+
+    <div class="ui-panel">
+        <label>
+            <span>Grain-эффект:</span>
+            <input type="range" id="grainSlider" min="0" max="0.7" step="0.02" value="0.32">
+        </label>
+        <span class="hint">Крутите сцену мышью • Колесико для зума</span>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- 1. СОЗДАНИЕ ПРОЦЕДУРНОГО ШУМА (GRAIN) ---
+        function createNoiseTextures() {
+            // Текстура для 3D рельефа (матовая пудра/глина)
+            const size = 512;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            const imgData = ctx.createImageData(size, size);
+            const data = imgData.data;
+
+            for (let i = 0; i < data.length; i += 4) {
+                const val = Math.floor(Math.random() * 255);
+                data[i] = val;
+                data[i + 1] = val;
+                data[i + 2] = val;
+                data[i + 3] = 255;
+            }
+            ctx.putImageData(imgData, 0, 0);
+
+            // Применяем этот же шум как паттерн для 2D оверлея
+            const grainOverlay = document.getElementById('grain-overlay');
+            grainOverlay.style.backgroundImage = `url(${canvas.toDataURL('image/png')})`;
+            grainOverlay.style.backgroundSize = '220px 220px';
+
+            const bumpTexture = new THREE.CanvasTexture(canvas);
+            bumpTexture.wrapS = THREE.RepeatWrapping;
+            bumpTexture.wrapT = THREE.RepeatWrapping;
+            bumpTexture.repeat.set(8, 8);
+            return bumpTexture;
+        }
+
+        const globalNoiseTex = createNoiseTextures();
+
+        // --- 2. ПАСТЕЛЬНО-ПУДРОВАЯ ПАЛИТРА ---
+        const PALETTE = {
+            skyTop: '#f3dfe0',      // Нежно-пудровый розовый
+            skyBottom: '#fcf6f2',   // Теплый молочный
+            white: '#ffffff',
+            creamWhite: '#fdf9f5',
+            warmIvory: '#f9efe6',
+            powderPink: '#f4dede',
+            blushPink: '#edd0ce',
+            softPeach: '#f6dfcf',
+            dustyRose: '#e2b6b3',
+            apricotPowder: '#eec5b3',
+            softMauve: '#ebd7d9',
+            trunkTaupe: '#9f7e77'   // Теплый кофейно-пудровый для стволов
+        };
+
+        // --- 3. ИНИЦИАЛИЗАЦИЯ СЦЕНЫ, КАМЕРЫ И РЕНДЕРЕРА ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(PALETTE.skyBottom, 0.0045);
+
+        // Узкий угол обзора (32 градуса) дает красивый плоский иллюстративный вид как на картинке
+        const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.1, 300);
+        camera.position.set(0, 6, 48);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.08;
+        container.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.target.set(0, 4.2, 0);
+        controls.maxPolarAngle = Math.PI / 2 + 0.05;
+        controls.minPolarAngle = Math.PI / 3;
+        controls.minAzimuthAngle = -Math.PI / 5;
+        controls.maxAzimuthAngle = Math.PI / 5;
+        controls.minDistance = 28;
+        controls.maxDistance = 70;
+
+        // --- 4. ФОНОВОЙ ГРАДИЕНТ НЕБА ---
+        function createSkyBackground() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 2;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createLinearGradient(0, 0, 0, 512);
+            grad.addColorStop(0, '#edd4d6');   // Пудрово-розовое небо сверху
+            grad.addColorStop(0.55, '#f8ebe7');
+            grad.addColorStop(1, '#fdfaf7');   // Сливочно-белый у горизонта
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, 2, 512);
+            const skyTex = new THREE.CanvasTexture(canvas);
+            skyTex.colorSpace = THREE.SRGBColorSpace;
+            scene.background = skyTex;
+        }
+        createSkyBackground();
+
+        // --- 5. МЯГКОЕ ПАСТЕЛЬНОЕ ОСВЕЩЕНИЕ ---
+        // Чтобы белые и пастельные тона не уходили в грязно-серый, используем светлый розовый подсвет снизу
+        const ambientLight = new THREE.AmbientLight('#fff7f5', 1.15);
+        scene.add(ambientLight);
+
+        const hemiLight = new THREE.HemisphereLight('#ffffff', '#e6b8b5', 0.9);
+        hemiLight.position.set(0, 50, 0);
+        scene.add(hemiLight);
+
+        // Основной солнечный свет слева-сверху (как на референсе)
+        const dirLight = new THREE.DirectionalLight('#fffbf7', 1.75);
+        dirLight.position.set(-22, 32, 24);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        dirLight.shadow.camera.near = 5;
+        dirLight.shadow.camera.far = 110;
+        const d = 32;
+        dirLight.shadow.camera.left = -d;
+        dirLight.shadow.camera.right = d;
+        dirLight.shadow.camera.top = d;
+        dirLight.shadow.camera.bottom = -d;
+        dirLight.shadow.bias = -0.0005;
+        dirLight.shadow.radius = 4; // Размытые нежные тени
+        scene.add(dirLight);
+
+        // --- 6. ФАБРИКА МАТЕРИАЛОВ С ПУДРОВЫМ GRAIN-РЕЛЬЕФОМ ---
+        function createPowderMaterial(hexColor, bumpScale = 0.045, emissiveBoost = 0.12) {
+            const color = new THREE.Color(hexColor);
+            return new THREE.MeshStandardMaterial({
+                color: color,
+                emissive: color,
+                emissiveIntensity: emissiveBoost, // Сохраняет чистоту пастельного оттенка в тени
+                roughness: 0.92,
+                metalness: 0.0,
+                bumpMap: globalNoiseTex,
+                bumpScale: bumpScale
+            });
+        }
+
+        // --- 7. ГЕНЕРАТОРЫ ОБЪЕКТОВ СЦЕНЫ ---
+
+        // 7.1 Холмы с характерными дугами-полосами
+        const sphereGeoHigh = new THREE.SphereGeometry(1, 64, 48);
+
+        function createHill({ x, y, z, rx, ry, rz, mainColor, stripeColor = null, stripeOffset = [0, 0.05, 0.12], stripeScale = [0.92, 0.88, 0.95], rotZ = 0 }) {
+            const group = new THREE.Group();
+            group.position.set(x, y, z);
+            group.rotation.z = rotZ;
+
+            const mainMat = createPowderMaterial(mainColor, 0.06, 0.12);
+            const mainMesh = new THREE.Mesh(sphereGeoHigh, mainMat);
+            mainMesh.scale.set(rx, ry, rz);
+            mainMesh.castShadow = true;
+            mainMesh.receiveShadow = true;
+            group.add(mainMesh);
+
+            // Если задан цвет полосы, добавляем пересекающуюся сферу, которая дает плавную дугу на склоне
+            if (stripeColor) {
+                const stripeMat = createPowderMaterial(stripeColor, 0.05, 0.15);
+                const stripeMesh = new THREE.Mesh(sphereGeoHigh, stripeMat);
+                stripeMesh.scale.set(rx * stripeScale[0], ry * stripeScale[1], rz * stripeScale[2]);
+                stripeMesh.position.set(stripeOffset[0], stripeOffset[1], stripeOffset[2]);
+                stripeMesh.receiveShadow = true;
+                group.add(stripeMesh);
+            }
+
+            scene.add(group);
+            return group;
+        }
+
+        // 7.2 Деревья (гладкие и «пупырчатые» как на картинке)
+        const trunkGeo = new THREE.CylinderGeometry(0.16, 0.24, 1.8, 16);
+        const foliageGeo = new THREE.SphereGeometry(1, 32, 24);
+        const bumpDotGeo = new THREE.SphereGeometry(1, 10, 8);
+        const trunkMat = createPowderMaterial(PALETTE.trunkTaupe, 0.03, 0.08);
+
+        // Распределение маленьких шариков по поверхности сплюснутой сферы (алгоритм Фибоначчи)
+        function createBumpySurface(rx, ry, rz, count, dotRadius, material) {
+            const instanced = new THREE.InstancedMesh(bumpDotGeo, material, count);
+            instanced.castShadow = true;
+            instanced.receiveShadow = true;
+
+            const dummy = new THREE.Object3D();
+            const phi = Math.PI * (3 - Math.sqrt(5)); // Золотой угол
+
+            for (let i = 0; i < count; i++) {
+                const y = 1 - (i / (count - 1)) * 1.85; // Не покрываем самый низ в месте стыка со стволом
+                const radiusAtY = Math.sqrt(Math.max(0, 1 - y * y));
+                const theta = phi * i;
+
+                const nx = Math.cos(theta) * radiusAtY;
+                const nz = Math.sin(theta) * radiusAtY;
+
+                // Слегка рандомизируем размер каждой "пупырышки" для живого вида
+                const jitter = 0.85 + (Math.sin(i * 17.3) * 0.5 + 0.5) * 0.35;
+
+                dummy.position.set(nx * rx * 0.96, y * ry * 0.96, nz * rz * 0.96);
+                dummy.scale.setScalar(dotRadius * jitter);
+                dummy.updateMatrix();
+                instanced.setMatrixAt(i, dummy.matrix);
+            }
+            return instanced;
+        }
+
+        const trees = [];
+
+        function createTree({ x, y, z, scale = 1, color = PALETTE.dustyRose, isBumpy = true }) {
+            const treeGroup = new THREE.Group();
+            treeGroup.position.set(x, y, z);
+            treeGroup.scale.setScalar(scale);
+
+            const foliageMat = createPowderMaterial(color, 0.05, 0.14);
+
+            // Ствол
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.y = 0.7;
+            trunk.castShadow = true;
+            trunk.receiveShadow = true;
+            treeGroup.add(trunk);
+
+            // Нижний ярус кроны (сплюснутая грушевидная сфера)
+            const bottomRx = 1.25, bottomRy = 0.82, bottomRz = 1.25;
+            const bottomCrown = new THREE.Mesh(foliageGeo, foliageMat);
+            bottomCrown.position.y = 1.75;
+            bottomCrown.scale.set(bottomRx, bottomRy, bottomRz);
+            bottomCrown.castShadow = true;
+            bottomCrown.receiveShadow = true;
+            treeGroup.add(bottomCrown);
+
+            // Верхний ярус кроны
+            const topRx = 0.88, topRy = 0.68, topRz = 0.88;
+            const topCrown = new THREE.Mesh(foliageGeo, foliageMat);
+            topCrown.position.y = 2.75;
+            topCrown.scale.set(topRx, topRy, topRz);
+            topCrown.castShadow = true;
+            topCrown.receiveShadow = true;
+            treeGroup.add(topCrown);
+
+            // Если дерево текстурное ("пупырчатое") — покрываем крону мелкими сферами
+            if (isBumpy) {
+                const bottomBumps = createBumpySurface(bottomRx, bottomRy, bottomRz, 210, 0.15, foliageMat);
+                bottomBumps.position.copy(bottomCrown.position);
+                treeGroup.add(bottomBumps);
+
+                const topBumps = createBumpySurface(topRx, topRy, topRz, 120, 0.14, foliageMat);
+                topBumps.position.copy(topCrown.position);
+                treeGroup.add(topBumps);
+            }
+
+            scene.add(treeGroup);
+            trees.push({ mesh: treeGroup, baseRotZ: (Math.random() - 0.5) * 0.04, phase: Math.random() * Math.PI * 2 });
+            return treeGroup;
+        }
+
+        // 7.3 Пушистые облака
+        const clouds = [];
+
+        function createCloud({ x, y, z, scale = 1, isSmall = false }) {
+            const cloudGroup = new THREE.Group();
+            cloudGroup.position.set(x, y, z);
+            cloudGroup.scale.setScalar(scale);
+
+            const cloudMat = createPowderMaterial(PALETTE.white, 0.08, 0.18);
+
+            // Набор сфер для формирования пухлого облака в точности как на референсе
+            const puffs = isSmall
+                ? [
+                    { pos: [0, 0.15, 0], r: [0.95, 0.85, 0.85] },
+                    { pos: [-0.7, -0.05, 0.1], r: [0.65, 0.6, 0.6] },
+                    { pos: [0.75, -0.08, 0.05], r: [0.6, 0.55, 0.55] }
+                ]
+                : [
+                    // Центральная верхушка
+                    { pos: [0, 0.75, -0.1], r: [1.55, 1.35, 1.3] },
+                    // Средние пухлые доли
+                    { pos: [-1.35, 0.25, 0.15], r: [1.25, 1.15, 1.15] },
+                    { pos: [1.35, 0.3, 0.1], r: [1.2, 1.1, 1.1] },
+                    { pos: [0.25, 0.15, 0.55], r: [1.15, 1.05, 1.0] },
+                    { pos: [-0.55, 0.1, 0.5], r: [1.0, 0.95, 0.95] },
+                    // Крайние боковые "ушки"
+                    { pos: [-2.35, -0.2, 0.0], r: [0.85, 0.78, 0.8] },
+                    { pos: [2.35, -0.18, 0.0], r: [0.88, 0.78, 0.8] },
+                    // Плоское мягкое основание
+                    { pos: [0, -0.25, 0], r: [2.3, 0.7, 1.1] }
+                ];
+
+            puffs.forEach(p => {
+                const m = new THREE.Mesh(foliageGeo, cloudMat);
+                m.position.set(...p.pos);
+                m.scale.set(...p.r);
+                m.castShadow = true;
+                m.receiveShadow = true;
+                cloudGroup.add(m);
+            });
+
+            scene.add(cloudGroup);
+            clouds.push({
+                mesh: cloudGroup,
+                baseX: x,
+                baseY: y,
+                speed: 0.25 + Math.random() * 0.25,
+                phase: Math.random() * Math.PI * 2
+            });
+            return cloudGroup;
+        }
+
+        // --- 8. КОМПОНОВКА СЦЕНЫ ПО РЕФЕРЕНСУ ---
+
+        // === ЗАДНИЙ ПЛАН (Большие холмы слева и справа) ===
+        // Большой левый холм со светлой дугой
+        createHill({
+            x: -11.5, y: -3.2, z: -14,
+            rx: 14.5, ry: 12.2, rz: 10,
+            mainColor: PALETTE.blushPink,
+            stripeColor: PALETTE.creamWhite,
+            stripeOffset: [-0.8, -0.6, 1.4],
+            stripeScale: [0.88, 0.78, 0.92],
+            rotZ: -0.05
+        });
+
+        // Большой правый дальний холм с теплой пудрово-персиковой вставкой
+        createHill({
+            x: 14.5, y: -2.0, z: -16,
+            rx: 16.5, ry: 13.5, rz: 11,
+            mainColor: PALETTE.softPeach,
+            stripeColor: PALETTE.apricotPowder,
+            stripeOffset: [2.4, -0.2, 1.6],
+            stripeScale: [0.75, 0.72, 0.90],
+            rotZ: 0.08
+        });
+
+        // Центральный связующий холм в глубине
+        createHill({
+            x: 1.5, y: -6.5, z: -12,
+            rx: 12, ry: 9.0, rz: 8,
+            mainColor: PALETTE.warmIvory
+        });
+
+        // === СРЕДНИЙ ПЛАН ===
+        // Средний левый холм с кремовой дугой
+        createHill({
+            x: -6.8, y: -5.2, z: -5.5,
+            rx: 10.5, ry: 8.8, rz: 8.0,
+            mainColor: PALETTE.powderPink,
+            stripeColor: PALETTE.white,
+            stripeOffset: [-0.4, -0.7, 1.2],
+            stripeScale: [0.80, 0.68, 0.90],
+            rotZ: 0.06
+        });
+
+        // Средний правый холм с широкой светлой дугой
+        createHill({
+            x: 9.5, y: -4.2, z: -5.0,
+            rx: 12.2, ry: 9.6, rz: 8.5,
+            mainColor: PALETTE.softMauve,
+            stripeColor: PALETTE.creamWhite,
+            stripeOffset: [0.6, -0.4, 1.3],
+            stripeScale: [0.84, 0.72, 0.90],
+            rotZ: -0.05
+        });
+
+        // === ПЕРЕДНИЙ ПЛАН ===
+        // Крайний левый небольшой склон
+        createHill({
+            x: -16.5, y: -6.2, z: 1.5,
+            rx: 8.5, ry: 7.5, rz: 6.5,
+            mainColor: PALETTE.softPeach
+        });
+
+        // Центрально-правый гладкий пухлый холм
+        createHill({
+            x: 2.5, y: -6.4, z: 2.0,
+            rx: 10.2, ry: 8.2, rz: 7.5,
+            mainColor: PALETTE.creamWhite
+        });
+
+        // Ближний левый холм с белой полосой-дугой (внизу слева на референсе)
+        createHill({
+            x: -6.5, y: -9.2, z: 8.5,
+            rx: 13.5, ry: 8.8, rz: 7.5,
+            mainColor: PALETTE.powderPink,
+            stripeColor: PALETTE.white,
+            stripeOffset: [-0.8, 0.35, 1.1],
+            stripeScale: [0.82, 0.78, 0.88],
+            rotZ: -0.08
+        });
+
+        // Ближний правый нижний холм
+        createHill({
+            x: 12.8, y: -9.5, z: 8.0,
+            rx: 12.5, ry: 8.6, rz: 7.5,
+            mainColor: PALETTE.warmIvory
+        });
+
+        // === РАССТАНОВКА ДЕРЕВЬЕВ (Точно по композиции картинки) ===
+        // 1. Крайнее левое маленькое гладкое дерево
+        createTree({ x: -13.5, y: -0.9, z: 4.5, scale: 0.82, color: PALETTE.apricotPowder, isBumpy: false });
+
+        // 2. Левое переднее пупырчатое дерево
+        createTree({ x: -11.5, y: -0.4, z: 3.2, scale: 1.08, color: PALETTE.dustyRose, isBumpy: true });
+
+        // 3. Левое гладкое дерево чуть правее
+        createTree({ x: -8.6, y: 0.4, z: 1.8, scale: 0.92, color: PALETTE.softPeach, isBumpy: false });
+
+        // 4. Выразительное пупырчатое дерево ближе к центру-слева
+        createTree({ x: -3.8, y: 1.0, z: 0.5, scale: 1.15, color: PALETTE.dustyRose, isBumpy: true });
+
+        // 5. Центральное дальнее гладкое дерево в ложбинке между холмами
+        createTree({ x: 0.8, y: 3.1, z: -7.5, scale: 0.95, color: PALETTE.apricotPowder, isBumpy: false });
+
+        // 6. Дальнее гладкое деревце правее центра (выглядывает из-за холма)
+        createTree({ x: 4.8, y: 4.2, z: -9.0, scale: 0.78, color: PALETTE.blushPink, isBumpy: false });
+
+        // 7. Правое верхнее пупырчатое дерево (средний план)
+        createTree({ x: 6.2, y: 4.8, z: -7.2, scale: 1.12, color: PALETTE.dustyRose, isBumpy: true });
+
+        // 8. Правое верхнее дальнее пупырчатое дерево на высоком холме
+        createTree({ x: 12.2, y: 5.9, z: -7.8, scale: 1.15, color: PALETTE.apricotPowder, isBumpy: true });
+
+        // 9. Правое нижнее пупырчатое дерево на переднем плане
+        createTree({ x: 10.6, y: -2.6, z: 11.2, scale: 0.98, color: PALETTE.dustyRose, isBumpy: true });
+
+        // === ОБЛАКА В НЕБЕ ===
+        // 1. Большое пушистое облако в центре
+        createCloud({ x: -0.2, y: 9.6, z: -8, scale: 1.35, isSmall: false });
+
+        // 2. Большое облако слева вверху
+        createCloud({ x: -15.5, y: 12.2, z: -11, scale: 1.45, isSmall: false });
+
+        // 3. Большое облако справа вверху
+        createCloud({ x: 13.0, y: 13.0, z: -11, scale: 1.5, isSmall: false });
+
+        // 4. Маленькое облачко слева
+        createCloud({ x: -9.5, y: 11.8, z: -12, scale: 0.95, isSmall: true });
+
+        // 5. Маленькое облачко справа от центрального
+        createCloud({ x: 6.8, y: 9.8, z: -13, scale: 0.75, isSmall: true });
+
+        // --- 9. ИНТЕРАКТИВНОСТЬ И АНИМАЦИЯ ---
+        const grainSlider = document.getElementById('grainSlider');
+        const grainOverlay = document.getElementById('grain-overlay');
+        grainSlider.addEventListener('input', (e) => {
+            grainOverlay.style.opacity = e.target.value;
+        });
+
+        // Легкий параллакс при движении мыши
+        let mouseX = 0, mouseY = 0;
+        window.addEventListener('mousemove', (e) => {
+            mouseX = (e.clientX / window.innerWidth - 0.5) * 2;
+            mouseY = (e.clientY / window.innerHeight - 0.5) * 2;
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const elapsed = clock.getElapsedTime();
+
+            // Плавное покачивание облаков
+            clouds.forEach(c => {
+                c.mesh.position.y = c.baseY + Math.sin(elapsed * c.speed * 2 + c.phase) * 0.22;
+                c.mesh.position.x = c.baseX + Math.cos(elapsed * c.speed + c.phase) * 0.35;
+            });
+
+            // Едва заметное дыхание деревьев на ветру
+            trees.forEach(t => {
+                t.mesh.rotation.z = t.baseRotZ + Math.sin(elapsed * 1.4 + t.phase) * 0.018;
+            });
+
+            // Нежный параллакс точки фокуса камеры
+            controls.target.x += (mouseX * 0.6 - controls.target.x) * 0.03;
+            controls.target.y += (4.2 - mouseY * 0.35 - controls.target.y) * 0.03;
+
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        animate();
+    </script>
+</body>
+</html>
